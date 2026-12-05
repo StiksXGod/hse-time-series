@@ -1,0 +1,10 @@
+node,name,parent,level
+total,Все страны,,0
+uk_eire,Великобритания и Ирландия,total,1
+outside_uk_eire,За пределами Великобритании и Ирландии,total,1
+United Kingdom,Великобритания,uk_eire,2
+EIRE,Ирландия,uk_eire,2
+Spain,Испания,outside_uk_eire,2
+Italy,Италия,outside_uk_eire,2
+Portugal,Португалия,outside_uk_eire,2
+other_countries,Остальные страны,outside_uk_eire,2
