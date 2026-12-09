@@ -1,5 +1,3 @@
-"""Недельные ряды продаж одного товара по географии."""
-
 from dataclasses import dataclass
 
 import pandas as pd
@@ -22,23 +20,21 @@ class Hierarchy:
 
 
 def build_hierarchy(sales, weeks, selection_weeks):
-    """Выделить три крупнейших внешних рынка по первым selection_weeks неделям."""
     transactions = sales.loc[sales.StockCode.eq(SKU), ["date", "Country", "Quantity"]].copy()
     transactions["week"] = transactions.date.dt.to_period("W-SUN").dt.start_time
     transactions = transactions.loc[transactions.week.isin(weeks)].copy()
 
     rank = transactions.loc[
-        transactions.week.lt(weeks[selection_weeks])
+        transactions.week.isin(weeks[:selection_weeks])
         & ~transactions.Country.isin(HOME_COUNTRIES)
     ].groupby("Country").Quantity.sum().sort_values(ascending=False, kind="stable")
     top = rank.head(3).index.to_list()
     leaves = HOME_COUNTRIES + top + [OTHER]
     transactions["leaf"] = transactions.Country.where(
-        transactions.Country.isin(HOME_COUNTRIES + top), OTHER,
+        transactions.Country.isin(leaves), OTHER,
     )
-    transactions["group"] = transactions.leaf.map(
-        dict.fromkeys(leaves, AWAY) | dict.fromkeys(HOME_COUNTRIES, HOME),
-    )
+    transactions["group"] = HOME
+    transactions.loc[~transactions.Country.isin(HOME_COUNTRIES), "group"] = AWAY
 
     names = {
         TOTAL: "Все страны",
@@ -79,7 +75,6 @@ def build_hierarchy(sales, weeks, selection_weeks):
 
 
 def hierarchy_gaps(values, nodes):
-    """Посчитать разности «родитель минус сумма детей» для каждой даты."""
     gaps = {
         parent: values[parent] - values[children.index].sum(axis=1)
         for parent, children in nodes.dropna(subset=["parent"]).groupby("parent", sort=False)

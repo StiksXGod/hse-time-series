@@ -1,5 +1,3 @@
-"""Обучение моделей, согласование и оценка на четырёхнедельных прогнозах."""
-
 import numpy as np
 import pandas as pd
 from scipy.optimize import nnls
@@ -8,23 +6,47 @@ from homework_2.forecasting import arima, autoregression, naive, smoothing
 from homework_3.hierarchy import hierarchy_gaps
 
 
+def historical_mean(train, future):
+    return np.full(len(future), train.mean())
+
+
+def croston_sba(train, future, alpha=0.1):
+    sales = train.to_numpy()
+    nonzero = np.flatnonzero(sales > 0)
+    if len(nonzero) < 2:
+        return historical_mean(train, future)
+
+    intervals = np.diff(nonzero)
+    size = sales[nonzero[0]]
+    interval = float(intervals[0])
+    for quantity, gap in zip(sales[nonzero[1:]], intervals):
+        size += alpha * (quantity - size)
+        interval += alpha * (gap - interval)
+    return np.full(len(future), (1 - alpha / 2) * size / interval)
+
+
 MODELS = {
     "Наивная": (naive, {}),
     "Сглаживание": (smoothing, {}),
     "AutoReg(1)": (autoregression, {}),
     "ARIMA(1,0,0)": (arima, {"order": (1, 0, 0)}),
+    "Среднее": (historical_mean, {}),
+    "Croston SBA": (croston_sba, {}),
 }
 METHODS = {"base": "Исходный", "bottom_up": "Bottom-up", "wls": "Взвешенный МНК"}
 
 
 def forecast_window(series, start, horizon, models):
-    """Спрогнозировать каждый узел на одном горизонте из истории до даты старта."""
     train = series.iloc[:start]
     future = series.index[start:start + horizon]
     forecasts = {}
     for node, model in models.items():
+        history = train[node].astype(float)
         predict, params = MODELS[model]
-        values = np.asarray(predict(train[node].astype(float), future, **params))
+        if history.nunique() == 1:
+            values = np.full(len(future), history.iloc[0])
+        else:
+            values = np.asarray(predict(history, future, **params))
         if values.shape != (len(future),) or not np.isfinite(values).all():
             raise ValueError(f"Некорректный прогноз для {node}, {model}, {future[0]:%d.%m.%Y}")
         forecasts[node] = values.clip(min=0)
@@ -32,7 +54,6 @@ def forecast_window(series, start, horizon, models):
 
 
 def select_models(series, first_start, horizon):
-    """Выбрать модель по MAE и оценить RMSE её ошибок на отложенных прогнозах."""
     starts = range(first_start, len(series) - horizon + 1)
     actual = np.vstack([series.iloc[start:start + horizon].to_numpy() for start in starts])
     errors = {}
@@ -43,24 +64,24 @@ def select_models(series, first_start, horizon):
     mae = pd.DataFrame(
         {model: np.abs(error).mean(axis=0) for model, error in errors.items()},
         index=series.columns.rename("node"),
+    ).rename_axis(columns="model")
+    rmse = pd.DataFrame(
+        {model: np.sqrt((error ** 2).mean(axis=0)) for model, error in errors.items()},
+        index=mae.index, columns=mae.columns,
     )
     selected = mae.idxmin(axis=1)
-    scale = pd.Series(
-        {node: np.sqrt(np.mean(errors[model][:, column] ** 2))
-         for column, (node, model) in enumerate(selected.items())},
-        name="scale",
-    ).clip(lower=1)
-    validation = mae.rename_axis(columns="model").stack().rename("MAE").to_frame()
-    validation["selected"] = (
-        validation.index.get_level_values("node").map(selected)
-        == validation.index.get_level_values("model")
+    validation = pd.concat(
+        {"MAE": mae.stack(future_stack=True), "RMSE": rmse.stack(future_stack=True)}, axis=1,
     )
-    validation["weight_scale"] = validation.index.get_level_values("node").map(scale)
+    node_labels = validation.index.get_level_values("node")
+    validation["selected"] = node_labels.map(selected) == validation.index.get_level_values("model")
+    scale = validation.loc[validation.selected, "RMSE"].droplevel("model").clip(lower=1)
+    scale = scale.rename("scale")
+    validation["weight_scale"] = validation["RMSE"].clip(lower=1).where(validation.selected)
     return selected, scale, validation
 
 
 def reconcile(base, summing, scale):
-    """Вернуть bottom-up и неотрицательный взвешенный МНК для тех же дат."""
     base = base.loc[:, summing.index]
     bottom_up = base.loc[:, summing.columns] @ summing.T
     sigma = scale.reindex(summing.index).to_numpy()
@@ -72,7 +93,6 @@ def reconcile(base, summing, scale):
 
 
 def backtest(hierarchy, models, scale, first_start, horizon):
-    """Вернуть прогнозы и разрывы согласованности по каждому старту и шагу."""
     series = hierarchy.series
     paths = {}
     gaps = {}
@@ -99,22 +119,19 @@ def backtest(hierarchy, models, scale, first_start, horizon):
     return predictions, coherence
 
 
-def score(predictions, nodes):
-    """Рассчитать MAE и WAPE по узлам и уровням в одних тестовых точках."""
-    actual = predictions.actual
+def score(predictions, nodes, *, by_step=False):
+    values = predictions.assign(level=predictions.node.map(nodes.level))
     scores = []
     for method in METHODS:
-        values = predictions[["node", "actual"]].assign(
-            level=predictions.node.map(nodes.level),
-            error=(predictions[method] - actual).abs(),
-        )
+        values["error"] = (values[method] - values.actual).abs()
         for key in ["level", "node"]:
-            metrics = values.groupby(key, sort=False).agg(
+            groupers = ["step", key] if by_step else [key]
+            metrics = values.groupby(groupers, sort=False).agg(
                 points=("error", "size"), MAE=("error", "mean"),
                 abs_error=("error", "sum"), volume=("actual", "sum"),
             )
             metrics["WAPE_pct"] = 100 * metrics.abs_error / metrics.volume.where(metrics.volume.gt(0))
             scores.append(metrics.drop(columns=["abs_error", "volume"]).assign(
                 method=method, scope=key,
-            ).rename_axis("group").reset_index())
+            ).rename_axis(index={key: "group"}).reset_index())
     return pd.concat(scores, ignore_index=True)
