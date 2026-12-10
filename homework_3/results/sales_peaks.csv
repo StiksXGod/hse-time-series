@@ -1,0 +1,4 @@
+node,week,units,invoice_count,largest_country,largest_invoice,largest_invoice_units,largest_invoice_pct
+total,2011-07-04,590,29,United Kingdom,559519,150,25.423728813559322
+Spain,2011-11-21,200,1,Spain,578321,200,100.0
+other_countries,2011-06-27,200,1,Netherlands,558262,200,100.0

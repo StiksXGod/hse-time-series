@@ -19,10 +19,14 @@ class Hierarchy:
     summing: pd.DataFrame
 
 
-def build_hierarchy(sales, weeks, selection_weeks):
-    transactions = sales.loc[sales.StockCode.eq(SKU), ["date", "Country", "Quantity"]].copy()
+def weekly_product_sales(sales, weeks):
+    transactions = sales.loc[sales.StockCode.eq(SKU)].copy()
     transactions["week"] = transactions.date.dt.to_period("W-SUN").dt.start_time
-    transactions = transactions.loc[transactions.week.isin(weeks)].copy()
+    return transactions.loc[transactions.week.isin(weeks)].copy()
+
+
+def build_hierarchy(sales, weeks, selection_weeks):
+    transactions = weekly_product_sales(sales, weeks)
 
     rank = transactions.loc[
         transactions.week.isin(weeks[:selection_weeks])

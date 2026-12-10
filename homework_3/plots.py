@@ -3,6 +3,7 @@ from textwrap import fill
 import matplotlib.dates as mdates
 import matplotlib.pyplot as plt
 import numpy as np
+from matplotlib.colors import LinearSegmentedColormap, LogNorm
 from matplotlib.lines import Line2D
 from matplotlib.ticker import MaxNLocator
 
@@ -32,6 +33,82 @@ def heading(fig, title, caption):
     fig.suptitle(title, x=0.08, y=1 - 0.18 / height, ha="left", va="top",
                  fontsize=20, weight="bold", color=INK)
     fig.text(0.08, 1 - 0.62 / height, caption, va="top", fontsize=11, color=MUTED)
+
+
+def dynamics_figure(weekly, periods):
+    trend = weekly[[TOTAL, AWAY]].rolling(8).mean()
+    share = 100 * weekly[AWAY] / weekly[TOTAL].where(weekly[TOTAL].gt(0))
+    trend_share = 100 * trend[AWAY] / trend[TOTAL].where(trend[TOTAL].gt(0))
+
+    fig, axes = plt.subplots(2, 1, figsize=(11, 6), sharex=True, facecolor="white")
+    fig.subplots_adjust(left=0.08, right=0.975, top=0.77, bottom=0.19, hspace=0.32)
+    heading(fig, "Как менялись объём и состав продаж",
+            "Скользящее окно включает текущую и семь предыдущих недель.")
+
+    for ax, series, smooth, title in zip(
+        axes, [weekly[TOTAL], share], [trend[TOTAL], trend_share],
+        ["Общий объём, шт.", "Доля вне Великобритании и Ирландии, %"],
+    ):
+        style(ax)
+        ax.set_title(title, loc="left", fontsize=11, weight="bold", color=INK)
+        ax.plot(series.index, series, color="#8C9CAB", lw=1.1, marker="o", ms=2.8)
+        ax.plot(smooth.index, smooth, color=COLORS["wls"], lw=2.2)
+        ax.set_ylim(bottom=0)
+        for weeks in list(periods.values())[1:]:
+            ax.axvline(weeks[0], color=MUTED, lw=0.8, ls=":")
+    for name, weeks in periods.items():
+        midpoint = weeks[0] + (weeks[-1] - weeks[0]) / 2
+        axes[0].text(midpoint, 1.15, name, transform=axes[0].get_xaxis_transform(),
+                     ha="center", va="bottom", color=MUTED, fontsize=9)
+
+    axes[-1].set_xticks(weekly.index[::8])
+    axes[-1].xaxis.set_major_formatter(mdates.DateFormatter("%d.%m.%Y"))
+    axes[-1].set_xlabel("Начало недели")
+    handles = [
+        Line2D([], [], color="#8C9CAB", marker="o", ms=3, label="За неделю"),
+        Line2D([], [], color=COLORS["wls"], lw=2.2, label="Окно из 8 недель"),
+    ]
+    fig.legend(handles=handles, ncol=2, loc="lower center", frameon=False, bbox_to_anchor=(0.5, 0.02))
+    return fig
+
+
+def activity_figure(weekly, nodes, periods):
+    leaves = nodes.index[nodes.level.eq(2)]
+    data = weekly.loc[:, leaves].T
+    dates = mdates.date2num(weekly.index)
+    edges = np.r_[dates - 3.5, dates[-1] + 3.5]
+    fig, ax = plt.subplots(figsize=(11, 4.2), facecolor="white")
+    fig.subplots_adjust(left=0.16, right=0.945, top=0.73, bottom=0.18)
+    heading(fig, "Недели с продажами на конечных рынках",
+            "Светло-серые ячейки — недели без продаж. Цвет остальных ячеек показывает объём.")
+
+    style(ax, axis="x")
+    ax.grid(False)
+    ax.set_facecolor("#EDF1F4")
+    upper = max(2, data.max().max())
+    volume_colors = LinearSegmentedColormap.from_list(
+        "weekly_sales", ["#C4DDEE", "#5693BF", "#174A7E", "#09294B"],
+    )
+    tiles = ax.pcolormesh(edges, np.arange(len(leaves) + 1), data.where(data.gt(0)),
+                          cmap=volume_colors, norm=LogNorm(vmin=1, vmax=upper),
+                          edgecolors="white", linewidth=0.18)
+    ax.set_yticks(np.arange(len(leaves)) + 0.5, nodes.loc[leaves, "name"])
+    ax.invert_yaxis()
+    for weeks in list(periods.values())[1:]:
+        ax.axvline(mdates.date2num(weeks[0]) - 3.5, color=INK, lw=1)
+    for name, weeks in periods.items():
+        midpoint = weeks[0] + (weeks[-1] - weeks[0]) / 2
+        ax.text(midpoint, 1.025, name, transform=ax.get_xaxis_transform(),
+                ha="center", va="bottom", color=MUTED, fontsize=9)
+    ax.set_xticks(weekly.index[::8])
+    ax.xaxis.set_major_formatter(mdates.DateFormatter("%d.%m.%Y"))
+    ax.set_xlabel("Начало недели")
+    ticks = [tick for tick in [1, 5, 20, 100, 400] if tick <= upper]
+    legend = fig.colorbar(tiles, ax=ax, pad=0.035, fraction=0.04, ticks=ticks)
+    legend.set_label("Продажи, шт. (лог. шкала)")
+    legend.ax.set_yticklabels([str(tick) for tick in ticks])
+    legend.outline.set_visible(False)
+    return fig
 
 
 def forecast_figure(predictions, nodes, horizon):
