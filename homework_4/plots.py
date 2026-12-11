@@ -6,7 +6,7 @@ import numpy as np
 import pandas as pd
 
 from homework_4.config import GROUPS, MIN_INTERMITTENT_SHARE, MIN_REGULAR_SHARE
-from homework_4.forecast import BASELINE, NEURAL
+from homework_4.forecast import BASELINE, NEURAL, WEEKDAY
 
 COLORS = dict(zip(GROUPS, ("#14766f", "#2c61a1", "#a34c27")))
 
@@ -80,8 +80,9 @@ def example_histories(train, items):
 def forecast_examples(daily, items, test):
     origin = test.origin.max()
     start = origin + pd.Timedelta(days=1)
-    colors = {BASELINE: "#b65c2b", NEURAL: "#14766f"}
-    labels = {BASELINE: "Seasonal naive", NEURAL: "Глобальная MLP"}
+    neural = WEEKDAY if test.model.eq(WEEKDAY).any() else NEURAL
+    colors = {BASELINE: "#b65c2b", neural: "#14766f"}
+    labels = {BASELINE: "Seasonal naive", NEURAL: "Глобальная MLP", WEEKDAY: "MLP по дням недели"}
     fig, axes = plt.subplots(3, 1, figsize=(11, 8), sharex=True, layout="constrained")
     for ax, group in zip(axes, GROUPS):
         products = items.loc[items.group.eq(group)]
@@ -91,7 +92,7 @@ def forecast_examples(daily, items, test):
         observed = selected.loc[selected.model.eq(BASELINE)]
         ax.axvline(origin + pd.Timedelta(hours=12), color="#6e7681", ls=":", lw=1.1)
         ax.plot(history.index, history, color="#8495a3", lw=1.3, label="История")
-        for model in (BASELINE, NEURAL):
+        for model in (BASELINE, neural):
             prediction = selected.loc[selected.model.eq(model)]
             color = colors[model]
             ax.fill_between(prediction.date, prediction.P10, prediction.P90, color=color, alpha=0.16)

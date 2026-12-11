@@ -1,4 +1,4 @@
-"""Seasonal-naive intervals and a global direct-quantile neural model."""
+"""Seasonal-naive intervals and global direct-quantile models."""
 
 from dataclasses import dataclass
 
@@ -13,6 +13,7 @@ from homework_4 import config
 QUANTILE_COLUMNS = ["P10", "P50", "P90"]
 BASELINE = "seasonal_naive"
 NEURAL = "global_mlp"
+WEEKDAY = "weekday_mlp"
 
 
 class SeasonalNaive:
@@ -102,7 +103,25 @@ class History:
         return self.examples(np.full(len(items), len(self.dates) - 1), items)
 
 
+class WeekdayHistory(History):
+    def examples(self, origins, items, *, with_targets=False):
+        examples = super().examples(origins, items, with_targets=with_targets)
+        context = examples.features[:, :config.CONTEXT_DAYS]
+        units = np.expm1(context)
+        summaries = np.column_stack([
+            units[:, -7:].mean(axis=1),
+            units[:, -28:].mean(axis=1),
+            units.mean(axis=1),
+            context[:, -14:].max(axis=1),
+            context[:, -28:].max(axis=1),
+            context.max(axis=1),
+        ])
+        return Examples(np.concatenate([examples.features, summaries], axis=1), examples.scale, examples.targets)
+
+
 class QuantileMLP(nn.Module):
+    log_target = True
+
     def __init__(self, n_features, width, dropout):
         super().__init__()
         head = nn.Linear(width, config.HORIZON_DAYS * len(config.QUANTILES))
@@ -118,6 +137,47 @@ class QuantileMLP(nn.Module):
         return F.softplus(logits).cumsum(dim=-1)
 
 
+class WeekdayQuantileMLP(nn.Module):
+    """Share one quantile head across weekdays using same-weekday sales lags."""
+
+    log_target = False
+
+    def __init__(self, n_features, width, dropout):
+        super().__init__()
+        season = config.SEASON_DAYS
+        self.past_weeks = config.CONTEXT_DAYS // season
+        self.forecast_weeks = (config.HORIZON_DAYS + season - 1) // season
+        embedding = config.WEEKDAY_EMBEDDING_WIDTH
+        head_width = config.WEEKDAY_HEAD_WIDTH
+        self.context = nn.Sequential(
+            nn.Linear(n_features, width), nn.SiLU(), nn.Dropout(dropout),
+            nn.Linear(width, embedding), nn.SiLU(),
+        )
+        head = nn.Linear(head_width, self.forecast_weeks * len(config.QUANTILES))
+        with torch.no_grad():
+            head.bias.copy_(torch.tensor([-3.5, -0.5, 0.1]).repeat(self.forecast_weeks))
+        self.head = nn.Sequential(
+            nn.Linear(embedding + self.past_weeks + season + 3, head_width), nn.SiLU(), head,
+        )
+
+    def forward(self, features):
+        season = config.SEASON_DAYS
+        weekday = features[:, -(season + 6):-6].argmax(dim=1)
+        next_weekdays = (weekday[:, None] + torch.arange(1, season + 1, device=features.device)) % season
+        calendar = F.one_hot(next_weekdays, num_classes=season).to(features.dtype)
+        context = features[:, :config.CONTEXT_DAYS]
+        # Column k contains the last eight values for weekday k of the forecast.
+        lags = context.reshape(-1, self.past_weeks, season).transpose(1, 2).flip((2,))
+        summaries = torch.stack([
+            (lags > 0).float().mean(dim=2), lags.mean(dim=2), lags[:, :, :4].mean(dim=2),
+        ], dim=-1)
+        embedding = self.context(features)[:, None, :].expand(-1, season, -1)
+        out = self.head(torch.cat([embedding, lags, calendar, summaries], dim=2))
+        ordered = out.reshape(-1, season, self.forecast_weeks, len(config.QUANTILES)).transpose(1, 2)
+        logits = ordered.reshape(-1, self.forecast_weeks * season, len(config.QUANTILES))
+        return F.softplus(logits[:, :config.HORIZON_DAYS]).cumsum(dim=-1)
+
+
 def pinball(errors, quantiles):
     return np.maximum(quantiles * errors, (quantiles - 1) * errors)
 
@@ -125,30 +185,46 @@ def pinball(errors, quantiles):
 @torch.inference_mode()
 def predict_neural(model, examples):
     model.eval()
-    logits = model(torch.from_numpy(examples.features)).numpy()
-    return np.rint(np.expm1(logits) * examples.scale[:, None, None]).astype("int64")
+    quantiles = model(torch.from_numpy(examples.features)).numpy()
+    if model.log_target:
+        quantiles = np.expm1(quantiles)
+    return np.rint(quantiles * examples.scale[:, None, None]).astype("int64")
 
 
 def fit_neural(train, through_validation, origins, *, progress=None):
+    return _fit_candidates(
+        train, through_validation, origins, History, QuantileMLP, config.MODEL_CANDIDATES, progress,
+    )
+
+
+def fit_weekday_network(train, through_validation, origins, *, progress=None):
+    return _fit_candidates(
+        train, through_validation, origins, WeekdayHistory, WeekdayQuantileMLP, config.WEEKDAY_CANDIDATES, progress,
+    )
+
+
+def _fit_candidates(train, through_validation, origins, history_type, model_type, candidates, progress):
     torch.set_num_threads(config.CPU_THREADS)
-    train_examples = History(train).training_examples()
-    history = History(through_validation)
+    train_examples = history_type(train).training_examples()
+    history = history_type(through_validation)
     origin_positions = through_validation.index.get_indexer(origins.history_through)
     origin_indices = np.repeat(origin_positions, train.shape[1])
     item_indices = np.tile(np.arange(train.shape[1]), len(origins))
     val = history.examples(origin_indices, item_indices, with_targets=True)
 
     features = torch.from_numpy(train_examples.features)
-    target = torch.from_numpy(
-        np.log1p(train_examples.targets / train_examples.scale[:, None]),
-    ).unsqueeze(-1)
+    normalized_targets = train_examples.targets / train_examples.scale[:, None]
+    target = torch.from_numpy(np.log1p(normalized_targets) if model_type.log_target else normalized_targets)
+    target = target.unsqueeze(-1)
+    scale = torch.from_numpy(train_examples.scale)
     levels = torch.tensor(config.QUANTILES, dtype=target.dtype)
     best_model, best_score = None, float("inf")
     runs = []
-    for name, params in config.MODEL_CANDIDATES.items():
+    for name, params in candidates.items():
         torch.manual_seed(config.SEED)
         shuffler = torch.Generator().manual_seed(config.SEED)
-        model = QuantileMLP(features.shape[1], params["width"], params["dropout"])
+        model = model_type(features.shape[1], params["width"], params["dropout"])
+        weights = scale.pow(params.get("scale_weight", 0))
         optimizer = torch.optim.AdamW(
             model.parameters(), lr=params["learning_rate"], weight_decay=config.WEIGHT_DECAY,
         )
@@ -160,7 +236,9 @@ def fit_neural(train, through_validation, origins, *, progress=None):
             for batch in torch.randperm(len(features), generator=shuffler).split(config.BATCH_SIZE):
                 optimizer.zero_grad(set_to_none=True)
                 errors = target[batch] - model(features[batch])
-                loss = torch.maximum(levels * errors, (levels - 1) * errors).mean()
+                pointwise = torch.maximum(levels * errors, (levels - 1) * errors)
+                batch_weights = weights[batch]
+                loss = (pointwise * batch_weights[:, None, None]).mean() / batch_weights.mean()
                 loss.backward()
                 optimizer.step()
                 train_loss += loss.item() * len(batch)
@@ -168,7 +246,8 @@ def fit_neural(train, through_validation, origins, *, progress=None):
             val_loss = float(pinball(val.targets[..., None] - prediction, np.array(config.QUANTILES)).mean())
             runs.append({
                 "candidate": name, "epoch": epoch, **params, "train_windows": len(features),
-                "train_pinball_log": train_loss / len(features), "validation_pinball": val_loss,
+                "target_scale": "log" if model.log_target else "linear",
+                "train_pinball": train_loss / len(features), "validation_pinball": val_loss,
             })
             if progress is not None:
                 progress(name, epoch, val_loss)
@@ -186,14 +265,14 @@ def fit_neural(train, through_validation, origins, *, progress=None):
             row["candidate_best"] = row["epoch"] == best_epoch
     if best_model is None:
         raise ValueError("No candidate produced a finite validation score")
-    selected = QuantileMLP(features.shape[1], best_params["width"], best_params["dropout"])
+    selected = model_type(features.shape[1], best_params["width"], best_params["dropout"])
     selected.load_state_dict(best_model)
     tuning = pd.DataFrame(runs)
     tuning["selected"] = tuning.candidate.eq(best_name) & tuning.epoch.eq(selected_epoch)
     return selected, tuning
 
 
-def rolling_predictions(daily, origins, items, seasonal, neural):
+def rolling_predictions(daily, origins, items, seasonal, neural, *, weekday=None):
     frames = []
     for row in origins.itertuples(index=False):
         history = daily.loc[:row.history_through]
@@ -204,6 +283,8 @@ def rolling_predictions(daily, origins, items, seasonal, neural):
             BASELINE: seasonal.predict(history, target.index),
             NEURAL: predict_neural(neural, History(history).forecast_examples()),
         }
+        if weekday is not None:
+            predictions[WEEKDAY] = predict_neural(weekday, WeekdayHistory(history).forecast_examples())
         for model, quantiles in predictions.items():
             data = pd.DataFrame({
                 "split": row.split, "model": model, "origin": row.history_through,

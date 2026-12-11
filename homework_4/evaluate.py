@@ -4,18 +4,22 @@ import numpy as np
 import pandas as pd
 
 from homework_4 import config
-from homework_4.forecast import BASELINE, NEURAL, QUANTILE_COLUMNS, pinball
+from homework_4.forecast import BASELINE, NEURAL, QUANTILE_COLUMNS, WEEKDAY, pinball
 
 
 def verify_predictions(predictions, origins, items):
     keys = ["split", "origin", "date", "StockCode"]
-    baseline = predictions.loc[predictions.model.eq(BASELINE)].set_index(keys).sort_index()
-    neural = predictions.loc[predictions.model.eq(NEURAL)].set_index(keys).sort_index()
     expected_size = len(origins) * config.HORIZON_DAYS * len(items)
-    if len(predictions) != 2 * expected_size or len(baseline) != expected_size:
-        raise ValueError("Unexpected number of rolling forecasts")
-    if baseline.index.has_duplicates or not baseline.actual.equals(neural.actual):
-        raise ValueError("Forecast keys or targets differ between models")
+    models = set(predictions.model)
+    if not {BASELINE, NEURAL}.issubset(models) or models - {BASELINE, NEURAL, WEEKDAY}:
+        raise ValueError("Unexpected models")
+    baseline = predictions.loc[predictions.model.eq(BASELINE)].set_index(keys).sort_index()
+    for model, rows in predictions.groupby("model", sort=False):
+        forecasts = rows.set_index(keys).sort_index()
+        if len(forecasts) != expected_size or forecasts.index.has_duplicates:
+            raise ValueError(f"{model}: invalid number of rolling forecasts")
+        if not baseline.actual.equals(forecasts.actual):
+            raise ValueError(f"{model}: forecast keys or targets differ from the baseline")
     if set(baseline.index.get_level_values("StockCode")) != set(items.index):
         raise ValueError("Forecasts do not match the fixed cohort")
     quantiles = predictions[QUANTILE_COLUMNS].to_numpy()
@@ -67,7 +71,7 @@ def comparison(scores):
     details = pd.concat([scores.assign(group="Все"), scores], ignore_index=True)
     result = summarize(details, ["split", "group", "model"])
     result["group"] = pd.Categorical(result.group, ["Все", *config.GROUPS], ordered=True)
-    result["model"] = pd.Categorical(result.model, [BASELINE, NEURAL], ordered=True)
+    result["model"] = pd.Categorical(result.model, [BASELINE, NEURAL, WEEKDAY], ordered=True)
     return result.sort_values(["split", "group", "model"]).reset_index(drop=True)
 
 

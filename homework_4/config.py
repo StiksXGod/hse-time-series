@@ -34,3 +34,10 @@ MODEL_CANDIDATES = {
     "mlp_96": {"width": 96, "dropout": 0.0, "learning_rate": 0.0015},
     "mlp_96_dropout": {"width": 96, "dropout": 0.15, "learning_rate": 0.0015},
 }
+WEEKDAY_EMBEDDING_WIDTH = 32
+WEEKDAY_HEAD_WIDTH = 40
+WEEKDAY_CANDIDATES = {
+    "weekday_96": {"width": 96, "dropout": 0.15, "learning_rate": 0.002, "scale_weight": 0.40},
+    "weekday_160": {"width": 160, "dropout": 0.15, "learning_rate": 0.002, "scale_weight": 0.40},
+    "weekday_96_stronger_weights": {"width": 96, "dropout": 0.15, "learning_rate": 0.002, "scale_weight": 0.65},
+}
