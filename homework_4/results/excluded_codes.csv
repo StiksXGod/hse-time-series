@@ -1,0 +1,14 @@
+StockCode,description,rows,units
+AMAZONFEE,AMAZON FEE,2,2
+B,Adjust bad debt,1,1
+BANK CHARGES,Bank Charges,12,12
+C2,CARRIAGE,141,142
+DOT,DOTCOM POSTAGE,706,706
+GIFT_0001_10,Dotcomgiftshop Gift Voucher £10.00,8,9
+GIFT_0001_20,Dotcomgiftshop Gift Voucher £20.00,9,10
+GIFT_0001_30,Dotcomgiftshop Gift Voucher £30.00,7,7
+GIFT_0001_40,Dotcomgiftshop Gift Voucher £40.00,3,3
+GIFT_0001_50,Dotcomgiftshop Gift Voucher £50.00,4,4
+M,Manual,317,6985
+POST,POSTAGE,1126,3150
+S,SAMPLES,2,2
